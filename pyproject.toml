@@ -1,6 +1,29 @@
 [project]
-name = "placeholder"
+name = "llm-coding-agent"
 version = "0.1"
+description = "A coding agent built on LLM"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{name = "Simon Willison"}]
+license = "Apache-2.0"
+classifiers = []
+dependencies = [
+
+]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "pytest"
+]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+
+[project.urls]
+Homepage = "https://github.com/simonw/llm-coding-agent"
+Changelog = "https://github.com/simonw/llm-coding-agent/releases"
+Issues = "https://github.com/simonw/llm-coding-agent/issues"
+CI = "https://github.com/simonw/llm-coding-agent/actions"
+
