@@ -1,3 +1,4 @@
+import difflib
 import pathlib
 
 import llm
@@ -80,3 +81,70 @@ class CodingTools(llm.Toolbox):
                 remaining, offset + shown
             )
         return result
+
+    def write_file(self, path: str, content: str) -> str:
+        """Create or overwrite a file with the given content.
+
+        Parent directories are created as needed. Prefer edit_file for
+        modifying existing files.
+        """
+        try:
+            resolved = self._resolve(path)
+        except ValueError as ex:
+            return "Error: {}".format(ex)
+        if resolved.is_dir():
+            return "Error: {} is a directory".format(path)
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(content)
+        return "Wrote {} bytes to {}".format(
+            len(content.encode("utf-8")), path
+        )
+
+    def edit_file(
+        self, path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> str:
+        """Replace an exact string in a file.
+
+        old_string must match the file contents exactly (including
+        whitespace) and must identify a unique location unless replace_all
+        is true. Returns a diff of the change so it can be verified.
+        """
+        if old_string == new_string:
+            return "Error: old_string and new_string are identical"
+        try:
+            resolved = self._resolve(path)
+        except ValueError as ex:
+            return "Error: {}".format(ex)
+        if not resolved.exists():
+            return "Error: file not found: {}".format(path)
+        if resolved.is_dir():
+            return "Error: {} is a directory".format(path)
+        original = resolved.read_text()
+        count = original.count(old_string)
+        if count == 0:
+            return "Error: old_string not found in {}".format(path)
+        if count > 1 and not replace_all:
+            return (
+                "Error: old_string occurs {} times in {} - provide more "
+                "surrounding context to make it unique, or pass "
+                "replace_all=true".format(count, path)
+            )
+        if replace_all:
+            updated = original.replace(old_string, new_string)
+        else:
+            updated = original.replace(old_string, new_string, 1)
+        resolved.write_text(updated)
+        diff = "\n".join(
+            difflib.unified_diff(
+                original.splitlines(),
+                updated.splitlines(),
+                fromfile="{} (before)".format(path),
+                tofile="{} (after)".format(path),
+                lineterm="",
+                n=2,
+            )
+        )
+        replacements = count if replace_all else 1
+        return "Made {} replacement{} in {}:\n{}".format(
+            replacements, "s" if replacements != 1 else "", path, diff
+        )

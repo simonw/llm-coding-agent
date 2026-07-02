@@ -114,3 +114,74 @@ class TestToolbox:
         # llm prefixes Toolbox method tools with the class name
         names = [tool.name for tool in tools.tools()]
         assert "CodingTools_read_file" in names
+
+
+class TestWriteFile:
+    def test_creates_file(self, tools, project):
+        result = tools.write_file("new.txt", "hello\n")
+        assert (project / "new.txt").read_text() == "hello\n"
+        assert "6 bytes" in result
+
+    def test_creates_parent_directories(self, tools, project):
+        tools.write_file("a/b/c.txt", "deep\n")
+        assert (project / "a" / "b" / "c.txt").read_text() == "deep\n"
+
+    def test_overwrites_existing(self, tools, project):
+        tools.write_file("hello.txt", "replaced\n")
+        assert (project / "hello.txt").read_text() == "replaced\n"
+
+    def test_rejects_escape(self, tools):
+        result = tools.write_file("../evil.txt", "x")
+        assert result.startswith("Error:")
+
+    def test_rejects_directory_target(self, tools):
+        result = tools.write_file("sub", "x")
+        assert result.startswith("Error:")
+
+
+class TestEditFile:
+    def test_simple_replacement(self, tools, project):
+        result = tools.edit_file("hello.txt", "two", "TWO")
+        assert (project / "hello.txt").read_text() == "one\nTWO\nthree\n"
+        assert not result.startswith("Error:")
+
+    def test_returns_diff_of_change(self, tools):
+        result = tools.edit_file("hello.txt", "two", "TWO")
+        assert "-two" in result
+        assert "+TWO" in result
+
+    def test_old_string_not_found(self, tools, project):
+        result = tools.edit_file("hello.txt", "missing", "x")
+        assert result.startswith("Error:")
+        assert "not found" in result.lower()
+        assert (project / "hello.txt").read_text() == "one\ntwo\nthree\n"
+
+    def test_ambiguous_old_string(self, tools, project):
+        (project / "dupe.txt").write_text("same\nsame\n")
+        result = tools.edit_file("dupe.txt", "same", "diff")
+        assert result.startswith("Error:")
+        assert "2 times" in result
+        assert "replace_all" in result
+        assert (project / "dupe.txt").read_text() == "same\nsame\n"
+
+    def test_replace_all(self, tools, project):
+        (project / "dupe.txt").write_text("same\nsame\n")
+        result = tools.edit_file("dupe.txt", "same", "diff", replace_all=True)
+        assert (project / "dupe.txt").read_text() == "diff\ndiff\n"
+        assert "2 replacements" in result
+
+    def test_old_equals_new(self, tools):
+        result = tools.edit_file("hello.txt", "two", "two")
+        assert result.startswith("Error:")
+
+    def test_missing_file(self, tools):
+        result = tools.edit_file("nope.txt", "a", "b")
+        assert result.startswith("Error:")
+
+    def test_multiline_replacement(self, tools, project):
+        result = tools.edit_file("hello.txt", "one\ntwo", "1\n2")
+        assert (project / "hello.txt").read_text() == "1\n2\nthree\n"
+
+    def test_rejects_escape(self, tools):
+        result = tools.edit_file("/etc/hosts", "localhost", "x")
+        assert result.startswith("Error:")

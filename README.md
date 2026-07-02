@@ -23,7 +23,11 @@ from llm_coding_agent import CodingTools
 tools = CodingTools("/path/to/project")
 print(tools.read_file("README.md"))          # numbered lines, like cat -n
 print(tools.read_file("big.log", offset=100, limit=50))
+tools.write_file("notes/todo.md", "- ship it\n")   # creates parent dirs
+print(tools.edit_file("app.py", "DEBUG = True", "DEBUG = False"))
 ```
+
+`edit_file` performs exact string replacement: `old_string` must appear exactly once in the file (pass `replace_all=True` to replace every occurrence) and the tool returns a unified diff of the change so the model can verify what it did.
 
 All file access is confined to the root directory - relative paths resolve against it, and any path that escapes it (via `..`, absolute paths or symlinks) returns an `Error:` string instead of file content, so a model using these tools can see and correct its mistake.
 
