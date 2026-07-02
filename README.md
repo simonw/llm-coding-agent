@@ -7,6 +7,16 @@
 
 A coding agent built on LLM
 
+## Built by Fable 5
+
+The first working alpha was built [using the following prompts](https://claude.ai/code/session_01TEUBvBbMipbFSoqjMiJ7ha):
+
+> `Write a spec.md for this project - it will depend on the latest “llm” alpha from PyPI and implement a Claude code style coding agent complete with tools for reading and editing files and executing commands`
+
+Then:
+
+> `Commit the spec, then build it using red/green TDD in a series of sensible commits (each with passing tests and updated docs) - occasionally manually test it using the OpenAI API key in your environment`
+
 ## Installation
 
 Install this library using `pip` (the `--pre` flag is needed while this depends on an LLM alpha release):
