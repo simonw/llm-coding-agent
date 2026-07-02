@@ -44,6 +44,10 @@ class CodingAgent:
     - True: every tool call is approved
     - a callable (tool, tool_call) -> bool: called per mutating tool
       call; returning False cancels that call and the model is told
+
+    on_text and on_tool are optional streaming callbacks: on_text(chunk)
+    fires for each chunk of model output, on_tool(tool_call, tool_result)
+    after each executed tool call.
     """
 
     def __init__(
@@ -54,6 +58,10 @@ class CodingAgent:
         chain_limit: int = DEFAULT_CHAIN_LIMIT,
         system: Optional[str] = None,
         key: Optional[str] = None,
+        options: Optional[dict] = None,
+        disabled_tools: Optional[List[str]] = None,
+        on_text: Optional[Callable] = None,
+        on_tool: Optional[Callable] = None,
     ):
         if model is None or isinstance(model, str):
             model = llm.get_model(model)
@@ -64,9 +72,29 @@ class CodingAgent:
         self.chain_limit = chain_limit
         self.extra_system = system
         self.key = key
+        self.options = options
+        self.disabled_tools = set(disabled_tools or ())
+        self.on_text = on_text
+        self.on_tool = on_tool
         self.conversation = model.conversation()
         self._turns = 0
         self._pending_tool_call_ids = None
+
+    def set_model(self, model: Union[str, llm.models.Model]):
+        """Switch models mid-session, keeping the conversation history."""
+        if isinstance(model, str):
+            model = llm.get_model(model)
+        self.model = model
+        self.conversation.model = model
+
+    def _tools_list(self):
+        if not self.disabled_tools:
+            return [self.tools]
+        return [
+            tool
+            for tool in self.tools.tools()
+            if _method_name(tool, None) not in self.disabled_tools
+        ]
 
     def system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT_PATH.read_text().format(
@@ -127,15 +155,18 @@ class CodingAgent:
 
         def after_call(tool, tool_call, tool_result):
             calls.append((tool_call, tool_result))
+            if self.on_tool:
+                self.on_tool(tool_call, tool_result)
 
         chain = self.conversation.chain(
             prompt,
             messages=messages,
-            tools=[self.tools],
+            tools=self._tools_list(),
             before_call=before_call,
             after_call=after_call,
             chain_limit=self.chain_limit,
             key=self.key,
+            options=self.options,
             **kwargs
         )
         self._turns += 1
@@ -144,6 +175,10 @@ class CodingAgent:
         hit_limit = False
         try:
             for response in chain.responses():
+                if self.on_text:
+                    for chunk in response:
+                        if chunk:
+                            self.on_text(chunk)
                 text = response.text()
                 if text:
                     texts.append(text)

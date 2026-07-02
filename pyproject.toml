@@ -24,6 +24,9 @@ build-backend = "setuptools.build_meta"
 llm_coding_agent = ["*.md"]
 
 
+[project.entry-points.llm]
+coding_agent = "llm_coding_agent.plugin"
+
 [project.urls]
 Homepage = "https://github.com/simonw/llm-coding-agent"
 Changelog = "https://github.com/simonw/llm-coding-agent/releases"

@@ -17,6 +17,24 @@ pip install --pre llm-coding-agent
 
 See [spec.md](spec.md) for the full design.
 
+This package is an [LLM plugin](https://llm.datasette.io/en/latest/plugins/index.html): installing it adds an `llm code` command that starts an interactive coding agent session in the current directory, using any tool-capable model LLM knows about:
+
+```bash
+llm code                                   # interactive session, default model
+llm code "add type hints to utils.py"      # start with an initial task
+llm code -m gpt-4.1 -d ~/dev/myproject     # pick a model and directory
+llm code --yolo                            # auto-approve every tool call
+llm code --allow "pytest*" --allow "git diff*"   # pre-approve some commands
+```
+
+The model can read, search and edit files under the session directory and run shell commands there. Read-only tools run freely; file writes, edits and shell commands show you what the model wants to do and ask for approval - `y` approves once, `a` approves similar actions for the rest of the session, anything else declines (the model is told, and can try another approach). Inside a session `!quit` exits, `!yolo` toggles auto-approval, `!model MODEL` switches models mid-conversation and `!tokens` reports token usage.
+
+The plugin also registers the toolbox with LLM itself, so the same tools work with [llm chat or llm prompt](https://llm.datasette.io/en/latest/usage.html):
+
+```bash
+llm chat --tool CodingTools --chain-limit 20
+```
+
 ### CodingAgent
 
 `CodingAgent` runs the full agent loop against any [LLM model](https://llm.datasette.io/en/latest/python-api.html) that supports tools:
