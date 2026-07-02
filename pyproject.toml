@@ -8,7 +8,7 @@ authors = [{name = "Simon Willison"}]
 license = "Apache-2.0"
 classifiers = []
 dependencies = [
-
+    "llm>=0.32a3"
 ]
 
 [dependency-groups]
@@ -20,6 +20,12 @@ dev = [
 requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.package-data]
+llm_coding_agent = ["*.md"]
+
+
+[project.entry-points.llm]
+coding_agent = "llm_coding_agent.plugin"
 
 [project.urls]
 Homepage = "https://github.com/simonw/llm-coding-agent"
