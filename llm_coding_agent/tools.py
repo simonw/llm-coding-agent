@@ -1,8 +1,10 @@
 import difflib
 import fnmatch
+import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 
 import llm
@@ -13,6 +15,8 @@ DEFAULT_READ_LIMIT = 2000
 MAX_LIST_RESULTS = 200
 DEFAULT_SEARCH_RESULTS = 100
 SKIP_DIRECTORIES = {"node_modules", "__pycache__"}
+MAX_COMMAND_OUTPUT = 30_000
+MAX_COMMAND_TIMEOUT = 600
 
 
 class CodingTools(llm.Toolbox):
@@ -288,3 +292,53 @@ class CodingTools(llm.Toolbox):
                 if regex.search(line):
                     matches.append("{}:{}:{}".format(relative, number, line))
         return matches
+
+    def execute_command(self, command: str, timeout: int = 120) -> str:
+        """Run a shell command in the session root directory.
+
+        Returns combined stdout and stderr followed by an Exit code line.
+        timeout is in seconds (maximum 600); on timeout the whole process
+        tree is killed.
+        """
+        timeout = min(timeout, MAX_COMMAND_TIMEOUT)
+        try:
+            process = subprocess.Popen(
+                command,
+                shell=True,
+                cwd=self.root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+        except OSError as ex:
+            return "Error: failed to run command: {}".format(ex)
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # start_new_session puts the shell and all its descendants in
+            # their own process group, so this kills the whole tree.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (OSError, PermissionError):
+                process.kill()
+            output, _ = process.communicate()
+            result = "Error: command timed out after {}s".format(timeout)
+            if output:
+                result += "\nPartial output:\n" + _truncate_middle(output)
+            return result
+        output = _truncate_middle(output) if output else "(no output)"
+        return "{}\nExit code: {}".format(output.rstrip("\n"), process.returncode)
+
+
+def _truncate_middle(text, limit=MAX_COMMAND_OUTPUT):
+    if len(text) <= limit:
+        return text
+    keep = limit // 2
+    omitted = len(text) - keep * 2
+    return (
+        text[:keep]
+        + "\n... [{} characters truncated] ...\n".format(omitted)
+        + text[-keep:]
+    )

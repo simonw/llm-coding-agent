@@ -292,3 +292,58 @@ class TestSearchFiles:
     def test_invalid_regex(self, tools, codebase):
         result = tools.search_files("[unclosed")
         assert result.startswith("Error:")
+
+
+class TestExecuteCommand:
+    def test_captures_stdout_and_exit_code(self, tools):
+        result = tools.execute_command("echo hello")
+        assert "hello" in result
+        assert "Exit code: 0" in result
+
+    def test_captures_stderr(self, tools):
+        result = tools.execute_command("echo oops >&2; exit 3")
+        assert "oops" in result
+        assert "Exit code: 3" in result
+
+    def test_runs_in_session_root(self, tools, project):
+        result = tools.execute_command("pwd")
+        assert str(project) in result
+
+    def test_shell_features_work(self, tools):
+        result = tools.execute_command("echo a && echo b | tr a-z A-Z")
+        assert "a\nB" in result
+
+    def test_empty_output(self, tools):
+        result = tools.execute_command("true")
+        assert "(no output)" in result
+        assert "Exit code: 0" in result
+
+    def test_timeout_kills_process_tree(self, tools):
+        import time
+
+        start = time.monotonic()
+        # The grandchild inherits the output pipe - if only the shell were
+        # killed, reading the pipe would block until the sleep finished.
+        result = tools.execute_command(
+            "python3 -c \"import subprocess, time; "
+            "subprocess.Popen(['sleep', '30']); time.sleep(30)\"",
+            timeout=1,
+        )
+        elapsed = time.monotonic() - start
+        assert elapsed < 10
+        assert result.startswith("Error:")
+        assert "timed out after 1" in result
+
+    def test_timeout_capped_at_600(self, tools):
+        # A quick command still succeeds; the cap only bounds the value used
+        result = tools.execute_command("echo fast", timeout=9999)
+        assert "Exit code: 0" in result
+
+    def test_large_output_truncated_keeps_head_and_tail(self, tools):
+        result = tools.execute_command(
+            "python3 -c \"print('start'); print('x' * 100 * 1000); print('end')\""
+        )
+        assert len(result) < 40_000
+        assert "start" in result
+        assert "end" in result
+        assert "truncated" in result
