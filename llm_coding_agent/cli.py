@@ -2,6 +2,8 @@ import fnmatch
 
 import click
 import llm
+import sqlite_utils
+from llm.migrations import migrate
 
 from .agent import DEFAULT_CHAIN_LIMIT, CodingAgent
 
@@ -161,9 +163,22 @@ def _show_tokens(conversation):
     help="key/value options for the model",
 )
 @click.option("--key", help="API key to use")
+@click.option(
+    "_continue",
+    "-c",
+    "--continue",
+    is_flag=True,
+    help="Continue the most recent conversation",
+)
+@click.option(
+    "conversation_id",
+    "--cid",
+    "--conversation",
+    help="Continue the conversation with the given ID",
+)
 def code(
     prompt, model_id, system, directory, yolo, allow, no_tools, chain_limit,
-    options, key,
+    options, key, _continue, conversation_id,
 ):
     """An interactive coding agent session in the style of Claude Code.
 
@@ -175,11 +190,31 @@ def code(
     Session commands: !quit exits, !yolo toggles auto-approval,
     !model MODEL switches models, !tokens shows token usage.
     """
-    model = llm.get_model(model_id)
+    from llm.cli import load_conversation, logs_db_path
+
+    log_path = logs_db_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite_utils.Database(log_path)
+    migrate(db)
+
+    conversation = None
+    if conversation_id or _continue:
+        try:
+            conversation = load_conversation(conversation_id)
+        except llm.UnknownModelError as ex:
+            raise click.ClickException(str(ex))
+        if conversation is None and conversation_id:
+            raise click.ClickException(
+                "No conversation found with ID {}".format(conversation_id)
+            )
+
+    model = llm.get_model(model_id) if model_id or conversation is None else None
     policy = ApprovalPolicy(yolo=yolo, allow=allow)
     agent = CodingAgent(
         model=model,
         root=directory,
+        conversation=conversation,
+        db=db,
         approve=policy,
         chain_limit=chain_limit,
         system=system,

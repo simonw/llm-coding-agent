@@ -62,11 +62,17 @@ class CodingAgent:
         disabled_tools: Optional[List[str]] = None,
         on_text: Optional[Callable] = None,
         on_tool: Optional[Callable] = None,
+        conversation=None,
+        db=None,
     ):
+        if conversation is not None and model is None:
+            model = conversation.model
         if model is None or isinstance(model, str):
             model = llm.get_model(model)
         self.model = model
-        self.tools = CodingTools(root)
+        # llm serializes toolbox constructor arguments to the logs
+        # database as JSON, so pass root as a plain string
+        self.tools = CodingTools(str(root))
         self.root = self.tools.root
         self.approve = approve
         self.chain_limit = chain_limit
@@ -76,8 +82,18 @@ class CodingAgent:
         self.disabled_tools = set(disabled_tools or ())
         self.on_text = on_text
         self.on_tool = on_tool
-        self.conversation = model.conversation()
-        self._turns = 0
+        self.db = db
+        if db is not None:
+            from llm.migrations import migrate
+
+            migrate(db)
+        if conversation is None:
+            conversation = model.conversation()
+        else:
+            conversation.model = model
+        self.conversation = conversation
+        # A conversation with history already had its system prompt
+        self._turns = len(conversation.responses)
         self._pending_tool_call_ids = None
 
     def set_model(self, model: Union[str, llm.models.Model]):
@@ -188,6 +204,8 @@ class CodingAgent:
             if "Chain limit" not in str(ex):
                 raise
             hit_limit = True
+        if self.db is not None:
+            chain.log_to_db(self.db)
         result = AgentResult(
             text="\n".join(texts),
             tool_calls=calls,

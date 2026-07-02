@@ -28,7 +28,8 @@ def fake_model(fake_model_factory):
 
     def register(script):
         holder["model"] = fake_model_factory(script, model_id="fake")
-        pm.register(plugin, name="fake-model-plugin")
+        if not pm.has_plugin("fake-model-plugin"):
+            pm.register(plugin, name="fake-model-plugin")
         return holder["model"]
 
     yield register
@@ -265,3 +266,58 @@ class TestDisabledTools:
         # The tool was not available so llm reports an error result
         output = model.prompts[1].tool_results[0].output
         assert "no such tool" in output.lower() or "error" in output.lower()
+
+
+class TestLoggingAndContinue:
+    def test_session_is_logged_to_llm_db(self, project, fake_model):
+        import sqlite_utils
+        from llm.cli import logs_db_path
+
+        fake_model(["logged reply"])
+        invoke(["code", "hi", "-m", "fake", "-d", str(project)])
+        db = sqlite_utils.Database(logs_db_path())
+        rows = list(db["responses"].rows)
+        assert len(rows) == 1
+        assert rows[0]["model"] == "fake"
+
+    def test_continue_resumes_most_recent_conversation(self, project, fake_model):
+        import sqlite_utils
+        from llm.cli import logs_db_path
+
+        fake_model(["first session reply"])
+        invoke(["code", "one", "-m", "fake", "-d", str(project)])
+
+        fake_model(["second session reply"])
+        result = invoke(["code", "two", "-c", "-d", str(project)])
+        assert "second session reply" in result.output
+
+        db = sqlite_utils.Database(logs_db_path())
+        rows = list(db["responses"].rows)
+        assert len(rows) == 2
+        assert len(set(row["conversation_id"] for row in rows)) == 1
+
+    def test_cid_resumes_specific_conversation(self, project, fake_model):
+        import sqlite_utils
+        from llm.cli import logs_db_path
+
+        fake_model(["first"])
+        invoke(["code", "one", "-m", "fake", "-d", str(project)])
+        db = sqlite_utils.Database(logs_db_path())
+        conversation_id = list(db["responses"].rows)[0]["conversation_id"]
+
+        fake_model(["second"])
+        result = invoke(
+            ["code", "two", "--cid", conversation_id, "-d", str(project)]
+        )
+        assert "second" in result.output
+        rows = list(db["responses"].rows)
+        assert all(row["conversation_id"] == conversation_id for row in rows)
+
+    def test_continued_session_does_not_resend_system_prompt(
+        self, project, fake_model
+    ):
+        fake_model(["first"])
+        invoke(["code", "one", "-m", "fake", "-d", str(project)])
+        model = fake_model(["second"])
+        invoke(["code", "two", "-c", "-d", str(project)])
+        assert not model.prompts[-1].system

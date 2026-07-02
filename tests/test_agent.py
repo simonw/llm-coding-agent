@@ -175,3 +175,43 @@ class TestPermissions:
         agent.run("hello")
         with pytest.raises(ValueError):
             agent.resume()
+
+
+class TestLogging:
+    def test_run_logs_to_db_when_given(self, fake_model_factory, project, tmp_path):
+        import sqlite_utils
+
+        db = sqlite_utils.Database(tmp_path / "logs.db")
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [
+                [("CodingTools_read_file", {"path": "hello.txt"})],
+                "done",
+            ],
+            db=db,
+        )
+        agent.run("read it")
+        rows = list(db["responses"].rows)
+        assert len(rows) == 2
+        assert len(set(row["conversation_id"] for row in rows)) == 1
+
+    def test_no_db_means_no_logging(self, fake_model_factory, project):
+        agent, model = make_agent(fake_model_factory, project, ["hi"])
+        assert agent.db is None
+        agent.run("hello")
+
+
+class TestExistingConversation:
+    def test_agent_continues_supplied_conversation(
+        self, fake_model_factory, project
+    ):
+        model = fake_model_factory(["first", "second"])
+        conversation = model.conversation()
+        conversation.prompt("warm up").text()
+
+        agent = CodingAgent(model=model, root=project, conversation=conversation)
+        result = agent.run("continue please")
+        # The pre-existing exchange means no system prompt is re-sent
+        assert not model.prompts[-1].system
+        assert agent.conversation is conversation
