@@ -1,6 +1,6 @@
 [project]
 name = "llm-coding-agent"
-version = "0.1"
+version = "0.1a0"
 description = "A coding agent built on LLM"
 readme = "README.md"
 requires-python = ">=3.10"
