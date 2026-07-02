@@ -185,3 +185,110 @@ class TestEditFile:
     def test_rejects_escape(self, tools):
         result = tools.edit_file("/etc/hosts", "localhost", "x")
         assert result.startswith("Error:")
+
+
+class TestListFiles:
+    def test_lists_all_files(self, tools):
+        result = tools.list_files()
+        assert "hello.txt" in result
+        assert "sub/nested.txt" in result
+
+    def test_pattern_filter(self, tools, project):
+        (project / "script.py").write_text("pass\n")
+        result = tools.list_files("**/*.py")
+        assert "script.py" in result
+        assert "hello.txt" not in result
+
+    def test_path_scopes_listing(self, tools):
+        result = tools.list_files(path="sub")
+        assert "nested.txt" in result
+        assert "hello.txt" not in result
+
+    def test_skips_noise_directories(self, tools, project):
+        (project / "__pycache__").mkdir()
+        (project / "__pycache__" / "mod.pyc").write_text("")
+        (project / "node_modules").mkdir()
+        (project / "node_modules" / "dep.js").write_text("")
+        (project / ".hidden").mkdir()
+        (project / ".hidden" / "h.txt").write_text("")
+        result = tools.list_files()
+        assert "__pycache__" not in result
+        assert "node_modules" not in result
+        assert ".hidden" not in result
+
+    def test_respects_gitignore_in_git_repo(self, tools, project):
+        import subprocess
+
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+        (project / ".gitignore").write_text("ignored.txt\n")
+        (project / "ignored.txt").write_text("x\n")
+        result = tools.list_files()
+        assert "ignored.txt" not in result
+        assert "hello.txt" in result
+
+    def test_caps_output(self, tools, project):
+        for i in range(250):
+            (project / f"file{i:03d}.txt").write_text("x")
+        result = tools.list_files()
+        assert len(result.splitlines()) < 210
+        assert "more" in result
+
+    def test_rejects_escape(self, tools):
+        result = tools.list_files(path="..")
+        assert result.startswith("Error:")
+
+    def test_no_matches(self, tools):
+        result = tools.list_files("**/*.xyz")
+        assert "no files" in result.lower()
+
+
+class TestSearchFiles:
+    @pytest.fixture
+    def codebase(self, project):
+        (project / "app.py").write_text(
+            "def main():\n    print('hello world')\n\nTODO = 'fix this'\n"
+        )
+        (project / "sub" / "util.py").write_text("# TODO: refactor\n")
+        return project
+
+    def test_finds_matches_with_line_numbers(self, tools, codebase):
+        result = tools.search_files("TODO")
+        assert "app.py:4:" in result
+        assert "sub/util.py:1:" in result
+
+    def test_regex_pattern(self, tools, codebase):
+        result = tools.search_files(r"def \w+\(")
+        assert "app.py:1:" in result
+
+    def test_glob_filter(self, tools, codebase, project):
+        (project / "notes.txt").write_text("TODO in text\n")
+        result = tools.search_files("TODO", glob="*.py")
+        assert "app.py" in result
+        assert "notes.txt" not in result
+
+    def test_no_matches(self, tools, codebase):
+        result = tools.search_files("xyzzy_never_appears")
+        assert "no matches" in result.lower()
+
+    def test_max_results_cap(self, tools, project):
+        (project / "many.txt").write_text("match\n" * 500)
+        result = tools.search_files("match", max_results=10)
+        matches = [l for l in result.splitlines() if ":" in l]
+        assert len(matches) <= 11
+        assert "truncated" in result.lower()
+
+    def test_rejects_escape(self, tools):
+        result = tools.search_files("root", path="/etc")
+        assert result.startswith("Error:")
+
+    def test_python_fallback_matches_rg(self, tools, codebase, monkeypatch):
+        rg_result = tools.search_files("TODO")
+        import shutil
+
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        py_result = tools.search_files("TODO")
+        assert set(rg_result.splitlines()) == set(py_result.splitlines())
+
+    def test_invalid_regex(self, tools, codebase):
+        result = tools.search_files("[unclosed")
+        assert result.startswith("Error:")

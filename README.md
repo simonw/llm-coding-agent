@@ -29,6 +29,15 @@ print(tools.edit_file("app.py", "DEBUG = True", "DEBUG = False"))
 
 `edit_file` performs exact string replacement: `old_string` must appear exactly once in the file (pass `replace_all=True` to replace every occurrence) and the tool returns a unified diff of the change so the model can verify what it did.
 
+For exploring a project there are two search tools:
+
+```python
+print(tools.list_files("**/*.py"))            # newest first, respects .gitignore
+print(tools.search_files("TODO", glob="*.py"))  # path:line:content matches
+```
+
+`search_files` uses [ripgrep](https://github.com/BurntSushi/ripgrep) when it is installed and falls back to a pure-Python scan (with identical output format) when it is not.
+
 All file access is confined to the root directory - relative paths resolve against it, and any path that escapes it (via `..`, absolute paths or symlinks) returns an `Error:` string instead of file content, so a model using these tools can see and correct its mistake.
 
 ## Development

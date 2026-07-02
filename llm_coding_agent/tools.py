@@ -1,11 +1,18 @@
 import difflib
+import fnmatch
 import pathlib
+import re
+import shutil
+import subprocess
 
 import llm
 
 MAX_LINE_LENGTH = 2000
 MAX_READ_OUTPUT = 50_000
 DEFAULT_READ_LIMIT = 2000
+MAX_LIST_RESULTS = 200
+DEFAULT_SEARCH_RESULTS = 100
+SKIP_DIRECTORIES = {"node_modules", "__pycache__"}
 
 
 class CodingTools(llm.Toolbox):
@@ -148,3 +155,136 @@ class CodingTools(llm.Toolbox):
         return "Made {} replacement{} in {}:\n{}".format(
             replacements, "s" if replacements != 1 else "", path, diff
         )
+
+    def _is_noise(self, relative_parts):
+        return any(
+            part.startswith(".") or part in SKIP_DIRECTORIES
+            for part in relative_parts
+        )
+
+    def _visible_files(self, base):
+        for candidate in base.glob("**/*"):
+            if not candidate.is_file():
+                continue
+            if self._is_noise(candidate.relative_to(base).parts):
+                continue
+            yield candidate
+
+    def _filter_gitignored(self, paths):
+        if not paths or not (self.root / ".git").exists() or not shutil.which("git"):
+            return paths
+        try:
+            process = subprocess.run(
+                ["git", "check-ignore", "--stdin", "-z"],
+                cwd=self.root,
+                input="\0".join(str(p) for p in paths),
+                capture_output=True,
+                text=True,
+            )
+        except OSError:
+            return paths
+        ignored = set(process.stdout.split("\0"))
+        return [p for p in paths if str(p) not in ignored]
+
+    def list_files(self, pattern: str = "**/*", path: str = ".") -> str:
+        """List files matching a glob pattern, newest first.
+
+        Skips hidden directories, node_modules, __pycache__ and (in a git
+        repository) anything covered by .gitignore. Returns at most 200
+        paths relative to the searched directory.
+        """
+        try:
+            base = self._resolve(path)
+        except ValueError as ex:
+            return "Error: {}".format(ex)
+        if not base.is_dir():
+            return "Error: {} is not a directory".format(path)
+        matches = [
+            candidate
+            for candidate in base.glob(pattern)
+            if candidate.is_file()
+            and not self._is_noise(candidate.relative_to(base).parts)
+        ]
+        matches = self._filter_gitignored(matches)
+        if not matches:
+            return "No files found matching {} in {}".format(pattern, path)
+        matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        shown = matches[:MAX_LIST_RESULTS]
+        result = "\n".join(str(p.relative_to(base)) for p in shown)
+        if len(matches) > len(shown):
+            result += "\n... and {} more files - use a more specific pattern".format(
+                len(matches) - len(shown)
+            )
+        return result
+
+    def search_files(
+        self,
+        pattern: str,
+        path: str = ".",
+        glob: str = None,
+        max_results: int = DEFAULT_SEARCH_RESULTS,
+    ) -> str:
+        """Search file contents for a regular expression.
+
+        Returns matches as path:line_number:line, capped at max_results.
+        Use glob (e.g. "*.py") to restrict which files are searched.
+        """
+        try:
+            base = self._resolve(path)
+        except ValueError as ex:
+            return "Error: {}".format(ex)
+        if not base.is_dir():
+            return "Error: {} is not a directory".format(path)
+        try:
+            regex = re.compile(pattern)
+        except re.error as ex:
+            return "Error: invalid regular expression: {}".format(ex)
+        if shutil.which("rg"):
+            matches = self._search_with_rg(pattern, base, glob)
+        else:
+            matches = self._search_with_python(regex, base, glob)
+        if matches is None:
+            return "Error: search failed in {}".format(path)
+        if not matches:
+            return "No matches found for {} in {}".format(pattern, path)
+        shown = matches[:max_results]
+        result = "\n".join(shown)
+        if len(matches) > len(shown):
+            result += "\n... results truncated at {} matches".format(max_results)
+        return result
+
+    def _search_with_rg(self, pattern, base, glob):
+        command = ["rg", "--line-number", "--no-heading", "--color", "never"]
+        if glob:
+            command += ["--glob", glob]
+        command += ["-e", pattern, "."]
+        try:
+            process = subprocess.run(
+                command, cwd=base, capture_output=True, text=True, timeout=30
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if process.returncode not in (0, 1):
+            return None
+        return [
+            line.removeprefix("./")
+            for line in process.stdout.splitlines()
+            if line
+        ]
+
+    def _search_with_python(self, regex, base, glob):
+        matches = []
+        for candidate in self._visible_files(base):
+            if glob and not fnmatch.fnmatch(candidate.name, glob):
+                continue
+            try:
+                text = candidate.read_text(errors="replace")
+            except OSError:
+                continue
+            if "\x00" in text[:8192]:
+                continue
+            relative = candidate.relative_to(base)
+            for number, line in enumerate(text.splitlines(), start=1):
+                if regex.search(line):
+                    matches.append("{}:{}:{}".format(relative, number, line))
+        return matches
