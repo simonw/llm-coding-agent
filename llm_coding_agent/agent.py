@@ -1,0 +1,173 @@
+import datetime
+import pathlib
+import platform
+from dataclasses import dataclass, field
+from typing import Callable, List, Optional, Tuple, Union
+
+import llm
+
+from .tools import CodingTools
+
+READ_ONLY_TOOLS = {"read_file", "list_files", "search_files"}
+DEFAULT_CHAIN_LIMIT = 25
+
+SYSTEM_PROMPT_PATH = pathlib.Path(__file__).parent / "system_prompt.md"
+
+
+def _method_name(tool, tool_call):
+    name = tool.name if tool is not None else tool_call.name
+    prefix = "CodingTools_"
+    return name[len(prefix):] if name.startswith(prefix) else name
+
+
+@dataclass
+class AgentResult:
+    """The outcome of one CodingAgent.run() (or .resume()) invocation."""
+
+    text: str
+    tool_calls: List[Tuple[llm.ToolCall, llm.ToolResult]] = field(
+        default_factory=list
+    )
+    paused: bool = False
+    pending_tool_calls: List[llm.ToolCall] = field(default_factory=list)
+    hit_limit: bool = False
+
+
+class CodingAgent:
+    """A coding agent loop around an LLM model and the CodingTools toolbox.
+
+    approve controls what happens when the model wants to run a mutating
+    tool (write_file, edit_file, execute_command - reads never ask):
+
+    - None (default): the run pauses; call resume() once the pending
+      calls have been approved out-of-band
+    - True: every tool call is approved
+    - a callable (tool, tool_call) -> bool: called per mutating tool
+      call; returning False cancels that call and the model is told
+    """
+
+    def __init__(
+        self,
+        model: Union[str, llm.models.Model, None] = None,
+        root: Union[str, pathlib.Path] = ".",
+        approve: Union[None, bool, Callable] = None,
+        chain_limit: int = DEFAULT_CHAIN_LIMIT,
+        system: Optional[str] = None,
+        key: Optional[str] = None,
+    ):
+        if model is None or isinstance(model, str):
+            model = llm.get_model(model)
+        self.model = model
+        self.tools = CodingTools(root)
+        self.root = self.tools.root
+        self.approve = approve
+        self.chain_limit = chain_limit
+        self.extra_system = system
+        self.key = key
+        self.conversation = model.conversation()
+        self._turns = 0
+        self._pending_tool_call_ids = None
+
+    def system_prompt(self) -> str:
+        prompt = SYSTEM_PROMPT_PATH.read_text().format(
+            root=self.root,
+            platform=platform.system(),
+            date=datetime.date.today().isoformat(),
+        )
+        if self.extra_system:
+            prompt += "\n" + self.extra_system
+        return prompt
+
+    def _before_call(self, tool, tool_call):
+        if _method_name(tool, tool_call) in READ_ONLY_TOOLS:
+            return
+        if self.approve is True:
+            return
+        if callable(self.approve):
+            if not self.approve(tool, tool_call):
+                raise llm.CancelToolCall("User declined this tool call")
+            return
+        # Default policy: pause the chain until resume() is called
+        pause = llm.PauseChain(
+            "tool call {} requires approval".format(tool_call.name)
+        )
+        pause.tool_call = tool_call
+        raise pause
+
+    def run(self, prompt: str) -> AgentResult:
+        """Send a prompt and run the tool loop until the model finishes."""
+        kwargs = {}
+        if self._turns == 0:
+            kwargs["system"] = self.system_prompt()
+        return self._run_chain(prompt=prompt, **kwargs)
+
+    def resume(self) -> AgentResult:
+        """Continue a run that paused awaiting approval.
+
+        The pending tool calls are treated as approved and executed; any
+        new tool calls the model makes afterwards go through the normal
+        approval policy again.
+        """
+        if not self._pending_tool_call_ids:
+            raise ValueError("Nothing to resume - the last run did not pause")
+        messages = []
+        for response in self.conversation.responses:
+            messages.extend(response.messages())
+        return self._run_chain(messages=messages)
+
+    def _run_chain(self, prompt=None, messages=None, **kwargs) -> AgentResult:
+        approved_ids = self._pending_tool_call_ids or set()
+        self._pending_tool_call_ids = None
+        calls = []
+
+        def before_call(tool, tool_call):
+            if tool_call.tool_call_id in approved_ids:
+                return
+            self._before_call(tool, tool_call)
+
+        def after_call(tool, tool_call, tool_result):
+            calls.append((tool_call, tool_result))
+
+        chain = self.conversation.chain(
+            prompt,
+            messages=messages,
+            tools=[self.tools],
+            before_call=before_call,
+            after_call=after_call,
+            chain_limit=self.chain_limit,
+            key=self.key,
+            **kwargs
+        )
+        self._turns += 1
+        texts = []
+        paused = False
+        hit_limit = False
+        try:
+            for response in chain.responses():
+                text = response.text()
+                if text:
+                    texts.append(text)
+        except llm.PauseChain:
+            paused = True
+        except ValueError as ex:
+            if "Chain limit" not in str(ex):
+                raise
+            hit_limit = True
+        result = AgentResult(
+            text="\n".join(texts),
+            tool_calls=calls,
+            paused=paused,
+            hit_limit=hit_limit,
+        )
+        if paused:
+            executed = {tool_call.tool_call_id for tool_call, _ in calls}
+            last_response = self.conversation.responses[-1]
+            result.pending_tool_calls = [
+                tool_call
+                for tool_call in last_response.tool_calls()
+                if tool_call.tool_call_id not in executed
+            ]
+            self._pending_tool_call_ids = {
+                tool_call.tool_call_id for tool_call in result.pending_tool_calls
+            }
+        return result

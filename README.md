@@ -15,7 +15,39 @@ pip install --pre llm-coding-agent
 ```
 ## Usage
 
-See [spec.md](spec.md) for the full design. So far the library provides the `CodingTools` toolbox, an [llm.Toolbox](https://llm.datasette.io/en/latest/python-api.html#python-api-toolbox) of coding tools confined to a root directory:
+See [spec.md](spec.md) for the full design.
+
+### CodingAgent
+
+`CodingAgent` runs the full agent loop against any [LLM model](https://llm.datasette.io/en/latest/python-api.html) that supports tools:
+
+```python
+from llm_coding_agent import CodingAgent
+
+agent = CodingAgent(
+    model="gpt-4.1-mini",        # any llm model ID, or a model instance
+    root="/path/to/project",
+    approve=True,                # approve every tool call
+)
+result = agent.run("Fix the failing test in tests/test_parser.py")
+print(result.text)               # the model's final answer
+for tool_call, tool_result in result.tool_calls:
+    print(tool_call.name, tool_call.arguments)
+
+agent.run("Now add a changelog entry")   # the conversation continues
+```
+
+The `approve=` parameter controls what happens when the model wants to run a mutating tool (`write_file`, `edit_file`, `execute_command` - read-only tools never ask):
+
+- `approve=True` approves everything
+- `approve=callable` - a `(tool, tool_call) -> bool` function; returning `False` cancels that call and the model is told it was declined
+- `approve=None` (the default) pauses the run: `result.paused` is true, `result.pending_tool_calls` lists what the model wants to do, and calling `agent.resume()` approves those calls and continues the loop - useful for approval flows in applications with no terminal attached
+
+A `chain_limit=` (default 25) bounds how many tool-execution rounds a single `run()` can use; if it is hit, `result.hit_limit` is true.
+
+### CodingTools
+
+The tools themselves live on `CodingTools`, an [llm.Toolbox](https://llm.datasette.io/en/latest/python-api.html#python-api-toolbox) confined to a root directory, usable directly with `model.chain()`:
 
 ```python
 from llm_coding_agent import CodingTools

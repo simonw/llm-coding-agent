@@ -1,0 +1,177 @@
+import platform
+
+import pytest
+
+from llm_coding_agent import CodingAgent
+
+
+@pytest.fixture
+def project(tmp_path):
+    (tmp_path / "hello.txt").write_text("one\ntwo\nthree\n")
+    return tmp_path
+
+
+def make_agent(fake_model_factory, project, script, **kwargs):
+    model = fake_model_factory(script)
+    agent = CodingAgent(model=model, root=project, **kwargs)
+    return agent, model
+
+
+class TestAgentLoop:
+    def test_runs_tool_loop_to_completion(self, fake_model_factory, project):
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [
+                [("CodingTools_read_file", {"path": "hello.txt"})],
+                "The file has three lines",
+            ],
+        )
+        result = agent.run("What is in hello.txt?")
+        assert result.text == "The file has three lines"
+        # The tool result was fed back to the model
+        assert "two" in model.prompts[1].tool_results[0].output
+
+    def test_records_tool_calls_and_results(self, fake_model_factory, project):
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [
+                [("CodingTools_read_file", {"path": "hello.txt"})],
+                "done",
+            ],
+        )
+        result = agent.run("read it")
+        assert len(result.tool_calls) == 1
+        tool_call, tool_result = result.tool_calls[0]
+        assert tool_call.name == "CodingTools_read_file"
+        assert "one" in tool_result.output
+
+    def test_multi_turn_conversation(self, fake_model_factory, project):
+        agent, model = make_agent(
+            fake_model_factory, project, ["first answer", "second answer"]
+        )
+        assert agent.run("one").text == "first answer"
+        assert agent.run("two").text == "second answer"
+        # Second prompt sees the first exchange as conversation history
+        assert len(model.conversations[1].responses) >= 1
+
+    def test_chain_limit_stops_runaway_loop(self, fake_model_factory, project):
+        # A model that never stops calling tools
+        script = [[("CodingTools_read_file", {"path": "hello.txt"})]] * 50
+        agent, model = make_agent(
+            fake_model_factory, project, script, approve=True, chain_limit=3
+        )
+        result = agent.run("loop forever")
+        assert result.hit_limit
+        assert len(result.tool_calls) <= 3
+
+
+class TestSystemPrompt:
+    def test_default_system_prompt_sent_on_first_turn(
+        self, fake_model_factory, project
+    ):
+        agent, model = make_agent(fake_model_factory, project, ["hi"])
+        agent.run("hello")
+        system = model.prompts[0].system
+        assert str(project) in system
+        assert platform.system() in system
+        assert "read_file" in system
+
+    def test_extra_system_text_appended(self, fake_model_factory, project):
+        agent, model = make_agent(
+            fake_model_factory, project, ["hi"], system="Always speak French."
+        )
+        agent.run("hello")
+        system = model.prompts[0].system
+        assert "Always speak French." in system
+        assert str(project) in system
+
+
+class TestPermissions:
+    WRITE_SCRIPT = [
+        [("CodingTools_write_file", {"path": "new.txt", "content": "made it\n"})],
+        "I wrote the file",
+    ]
+
+    def test_approve_true_runs_mutating_tools(self, fake_model_factory, project):
+        agent, model = make_agent(
+            fake_model_factory, project, list(self.WRITE_SCRIPT), approve=True
+        )
+        result = agent.run("write it")
+        assert result.text == "I wrote the file"
+        assert (project / "new.txt").read_text() == "made it\n"
+
+    def test_approve_callable_denial_cancels_tool(self, fake_model_factory, project):
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            list(self.WRITE_SCRIPT),
+            approve=lambda tool, tool_call: False,
+        )
+        result = agent.run("write it")
+        assert not (project / "new.txt").exists()
+        # The model was told about the cancellation and kept going
+        assert "Cancelled" in model.prompts[1].tool_results[0].output
+        assert result.text == "I wrote the file"
+
+    def test_approve_callable_receives_tool_and_call(
+        self, fake_model_factory, project
+    ):
+        seen = []
+
+        def approve(tool, tool_call):
+            seen.append((tool, tool_call))
+            return True
+
+        agent, model = make_agent(
+            fake_model_factory, project, list(self.WRITE_SCRIPT), approve=approve
+        )
+        agent.run("write it")
+        assert seen[0][1].name == "CodingTools_write_file"
+        assert seen[0][1].arguments["path"] == "new.txt"
+
+    def test_read_only_tools_never_ask(self, fake_model_factory, project):
+        def approve(tool, tool_call):
+            raise AssertionError("approve should not be called for reads")
+
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [
+                [("CodingTools_read_file", {"path": "hello.txt"})],
+                "done",
+            ],
+            approve=approve,
+        )
+        assert agent.run("read").text == "done"
+
+    def test_default_policy_pauses_on_mutating_tool(
+        self, fake_model_factory, project
+    ):
+        agent, model = make_agent(
+            fake_model_factory, project, list(self.WRITE_SCRIPT)
+        )
+        result = agent.run("write it")
+        assert result.paused
+        assert not (project / "new.txt").exists()
+        assert result.pending_tool_calls[0].name == "CodingTools_write_file"
+
+    def test_resume_after_pause_executes_pending_call(
+        self, fake_model_factory, project
+    ):
+        agent, model = make_agent(
+            fake_model_factory, project, list(self.WRITE_SCRIPT)
+        )
+        paused = agent.run("write it")
+        assert paused.paused
+        result = agent.resume()
+        assert result.text == "I wrote the file"
+        assert (project / "new.txt").read_text() == "made it\n"
+        assert not result.paused
+
+    def test_resume_without_pause_is_an_error(self, fake_model_factory, project):
+        agent, model = make_agent(fake_model_factory, project, ["hi"])
+        agent.run("hello")
+        with pytest.raises(ValueError):
+            agent.resume()
