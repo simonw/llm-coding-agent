@@ -9,13 +9,23 @@ A coding agent built on LLM
 
 ## Installation
 
-Install this library using `pip`:
+Install this library using `pip` (the `--pre` flag is needed while this depends on an LLM alpha release):
 ```bash
-pip install llm-coding-agent
+pip install --pre llm-coding-agent
 ```
 ## Usage
 
-Usage instructions go here.
+See [spec.md](spec.md) for the full design. So far the library provides the `CodingTools` toolbox, an [llm.Toolbox](https://llm.datasette.io/en/latest/python-api.html#python-api-toolbox) of coding tools confined to a root directory:
+
+```python
+from llm_coding_agent import CodingTools
+
+tools = CodingTools("/path/to/project")
+print(tools.read_file("README.md"))          # numbered lines, like cat -n
+print(tools.read_file("big.log", offset=100, limit=50))
+```
+
+All file access is confined to the root directory - relative paths resolve against it, and any path that escapes it (via `..`, absolute paths or symlinks) returns an `Error:` string instead of file content, so a model using these tools can see and correct its mistake.
 
 ## Development
 
