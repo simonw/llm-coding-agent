@@ -19,6 +19,7 @@ class FakeModel(Model):
         self.script = list(script)
         self.prompts = []
         self.conversations = []
+        self.call_count = 0
 
     def execute(self, prompt, stream, response, conversation):
         self.prompts.append(prompt)
@@ -31,7 +32,15 @@ class FakeModel(Model):
             yield step
         else:
             for name, arguments in step:
-                response.add_tool_call(ToolCall(name=name, arguments=arguments))
+                self.call_count += 1
+                # Real providers always assign tool call IDs
+                response.add_tool_call(
+                    ToolCall(
+                        name=name,
+                        arguments=arguments,
+                        tool_call_id="call_{}".format(self.call_count),
+                    )
+                )
             yield ""
 
 

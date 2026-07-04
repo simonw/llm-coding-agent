@@ -209,7 +209,11 @@ package data) that:
 - The loop is `conversation.chain(prompt, chain_limit=N)`; LLM handles executing tool
   calls and feeding results back until the model stops calling tools.
 - `chain_limit` (default 25) bounds runaway loops; on hitting the limit the CLI prints
-  a notice and returns control to the user, who can say "continue".
+  a notice and returns control to the user. Replying "continue" resumes the chain: the
+  tool calls left pending by the limit execute (through the normal approval flow) and
+  the loop continues with a fresh chain-limit budget. Any other input cancels the
+  pending calls - so the history never contains tool calls without results, which
+  APIs reject - and is sent as a normal prompt.
 - Streaming: iterate `chain.responses()`, printing text chunks as they arrive; tool
   calls/results are rendered between responses via the `after_call` callback.
 - Ctrl-C during a chain cancels the in-flight request, prints any pending tool calls
@@ -234,8 +238,9 @@ agent.run("Now add a changelog entry")   # same conversation continues
 
 - `approve=None` (default) auto-approves read-only tools and raises `llm.PauseChain`
   for mutating ones; `approve=True` approves everything.
-- `CodingAgent.resume(messages, ...)` reconstructs a session from persisted messages
-  (`response.to_dict()` output), re-executing any unresolved tool calls.
+- `CodingAgent.resume()` continues a run that paused for approval (the pending calls
+  are treated as approved) or that hit the chain limit (the pending calls go through
+  the approval policy), re-executing unresolved tool calls exactly once.
 - `CodingTools` is importable directly for use with plain `model.chain(...,
   tools=[CodingTools(root)])`.
 

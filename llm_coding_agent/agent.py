@@ -138,25 +138,58 @@ class CodingAgent:
         pause.tool_call = tool_call
         raise pause
 
+    def _dangling_tool_calls(self):
+        """Unresolved tool calls at the end of the conversation.
+
+        Non-empty when a previous run stopped - chain limit, pause or
+        interruption - after the model requested tool calls but before
+        executing them. Tool results only enter the history on the next
+        response's prompt, so a final response with tool calls always
+        means those calls are unresolved.
+        """
+        if not self.conversation.responses:
+            return []
+        return self.conversation.responses[-1].tool_calls()
+
     def run(self, prompt: str) -> AgentResult:
         """Send a prompt and run the tool loop until the model finishes."""
         kwargs = {}
         if self._turns == 0:
             kwargs["system"] = self.system_prompt()
+        dangling = self._dangling_tool_calls()
+        if dangling:
+            # A new prompt abandons calls left pending by a chain-limit
+            # stop or an unresumed pause; APIs reject a history whose
+            # tool calls have no results, so cancel them explicitly
+            kwargs["tool_results"] = [
+                llm.ToolResult(
+                    name=tool_call.name,
+                    output="Cancelled: this tool call was never executed",
+                    tool_call_id=tool_call.tool_call_id,
+                )
+                for tool_call in dangling
+            ]
+            self._pending_tool_call_ids = None
         return self._run_chain(prompt=prompt, **kwargs)
 
     def resume(self) -> AgentResult:
-        """Continue a run that paused awaiting approval.
+        """Continue a run that paused for approval or hit the chain limit.
 
-        The pending tool calls are treated as approved and executed; any
-        new tool calls the model makes afterwards go through the normal
-        approval policy again.
+        After a pause the pending tool calls are treated as approved and
+        executed; any new tool calls the model makes afterwards go
+        through the normal approval policy again. After a chain-limit
+        stop the pending calls were never offered for approval, so they
+        go through the approval policy as they execute.
         """
-        if not self._pending_tool_call_ids:
+        if not self._pending_tool_call_ids and not self._dangling_tool_calls():
             raise ValueError("Nothing to resume - the last run did not pause")
-        messages = []
-        for response in self.conversation.responses:
-            messages.extend(response.messages())
+        # response.prompt.messages is the full chain that turn sent to
+        # the model, so the last response's input plus its own output is
+        # the complete history (response.messages() alone would drop
+        # user turns and executed tool results)
+        last_response = self.conversation.responses[-1]
+        messages = list(last_response.prompt.messages)
+        messages.extend(last_response.messages())
         return self._run_chain(messages=messages)
 
     def _run_chain(self, prompt=None, messages=None, **kwargs) -> AgentResult:
@@ -212,7 +245,7 @@ class CodingAgent:
             paused=paused,
             hit_limit=hit_limit,
         )
-        if paused:
+        if paused or hit_limit:
             executed = {tool_call.tool_call_id for tool_call, _ in calls}
             last_response = self.conversation.responses[-1]
             result.pending_tool_calls = [
@@ -220,7 +253,14 @@ class CodingAgent:
                 for tool_call in last_response.tool_calls()
                 if tool_call.tool_call_id not in executed
             ]
-            self._pending_tool_call_ids = {
-                tool_call.tool_call_id for tool_call in result.pending_tool_calls
-            }
+            if paused:
+                self._pending_tool_call_ids = {
+                    tool_call.tool_call_id
+                    for tool_call in result.pending_tool_calls
+                }
+            elif not result.pending_tool_calls:
+                # llm raises its chain-limit error even when the final
+                # response finished with plain text - that is a natural
+                # completion, not a limit stop
+                result.hit_limit = False
         return result

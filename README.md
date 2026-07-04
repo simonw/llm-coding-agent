@@ -79,7 +79,7 @@ The `approve=` parameter controls what happens when the model wants to run a mut
 - `approve=callable` - a `(tool, tool_call) -> bool` function; returning `False` cancels that call and the model is told it was declined
 - `approve=None` (the default) pauses the run: `result.paused` is true, `result.pending_tool_calls` lists what the model wants to do, and calling `agent.resume()` approves those calls and continues the loop - useful for approval flows in applications with no terminal attached
 
-A `chain_limit=` (default 25) bounds how many tool-execution rounds a single `run()` can use; if it is hit, `result.hit_limit` is true.
+A `chain_limit=` (default 25) bounds how many tool-execution rounds a single `run()` can use. If it is hit, `result.hit_limit` is true and `result.pending_tool_calls` lists the calls the model still wants to make. Calling `agent.resume()` executes those calls - through the approval policy, since they were never approved - and continues the loop with a fresh chain-limit budget. Calling `agent.run()` with a new prompt instead cancels the pending calls (the model is told they were never executed) and redirects the conversation.
 
 ### CodingTools
 

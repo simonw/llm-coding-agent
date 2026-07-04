@@ -67,6 +67,146 @@ class TestAgentLoop:
         assert len(result.tool_calls) <= 3
 
 
+class TestChainLimitRecovery:
+    READ = [("CodingTools_read_file", {"path": "hello.txt"})]
+
+    def test_hit_limit_reports_pending_tool_calls(
+        self, fake_model_factory, project
+    ):
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [list(self.READ)] * 5,
+            approve=True,
+            chain_limit=2,
+        )
+        result = agent.run("loop")
+        assert result.hit_limit
+        assert result.pending_tool_calls
+        assert result.pending_tool_calls[0].name == "CodingTools_read_file"
+
+    def test_no_hit_limit_when_chain_completes_on_final_round(
+        self, fake_model_factory, project
+    ):
+        # The model finishes with plain text on exactly the limit round -
+        # that is a natural completion, not a limit stop
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [list(self.READ), "done"],
+            approve=True,
+            chain_limit=2,
+        )
+        result = agent.run("read it")
+        assert result.text == "done"
+        assert not result.hit_limit
+        assert not result.pending_tool_calls
+
+    def test_resume_after_hit_limit_continues_chain(
+        self, fake_model_factory, project
+    ):
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [list(self.READ), list(self.READ), "finished"],
+            approve=True,
+            chain_limit=2,
+        )
+        first = agent.run("go")
+        assert first.hit_limit
+        result = agent.resume()
+        assert result.text == "finished"
+        assert not result.hit_limit
+        # The pending read executed exactly once and its result reached
+        # the model on the resumed turn
+        assert len(result.tool_calls) == 1
+        assert "two" in model.prompts[-1].tool_results[0].output
+
+    def test_resume_history_includes_prompts_and_tool_results(
+        self, fake_model_factory, project
+    ):
+        # The resumed request must carry the full history - user turns
+        # and results for already-executed calls - not just assistant
+        # output; real APIs reject any tool call left without a result
+        from llm.parts import TextPart, ToolResultPart
+
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [list(self.READ), list(self.READ), "finished"],
+            approve=True,
+            chain_limit=2,
+        )
+        agent.run("go")
+        agent.resume()
+        messages = model.prompts[-1].messages
+        result_ids = {
+            part.tool_call_id
+            for message in messages
+            for part in message.parts
+            if isinstance(part, ToolResultPart)
+        }
+        assert result_ids == {"call_1", "call_2"}
+        user_texts = [
+            part.text
+            for message in messages
+            if message.role == "user"
+            for part in message.parts
+            if isinstance(part, TextPart)
+        ]
+        assert "go" in user_texts
+
+    def test_resume_after_hit_limit_respects_approval_policy(
+        self, fake_model_factory, project
+    ):
+        # A mutating call left pending by the limit was never approved,
+        # so resuming must send it through the approval policy again -
+        # here the default policy, which pauses
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [
+                list(self.READ),
+                [
+                    (
+                        "CodingTools_write_file",
+                        {"path": "new.txt", "content": "made it\n"},
+                    )
+                ],
+                "wrote it",
+            ],
+            chain_limit=2,
+        )
+        first = agent.run("go")
+        assert first.hit_limit
+        paused = agent.resume()
+        assert paused.paused
+        assert not (project / "new.txt").exists()
+        result = agent.resume()
+        assert result.text == "wrote it"
+        assert (project / "new.txt").read_text() == "made it\n"
+
+    def test_run_after_hit_limit_cancels_pending_calls(
+        self, fake_model_factory, project
+    ):
+        # A fresh prompt instead of resume() must not leave dangling
+        # tool calls in the history (real APIs reject that) - the
+        # pending calls get cancelled results attached to the new turn
+        agent, model = make_agent(
+            fake_model_factory,
+            project,
+            [list(self.READ), list(self.READ), "stopped"],
+            approve=True,
+            chain_limit=2,
+        )
+        first = agent.run("go")
+        assert first.hit_limit
+        result = agent.run("stop that")
+        assert result.text == "stopped"
+        [tool_result] = model.prompts[-1].tool_results
+        assert tool_result.output.startswith("Cancelled")
+
+
 class TestSystemPrompt:
     def test_default_system_prompt_sent_on_first_turn(
         self, fake_model_factory, project

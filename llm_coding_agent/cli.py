@@ -187,6 +187,10 @@ def code(
     approval first: y approves once, a approves similar calls for the
     rest of the session, anything else declines.
 
+    If the chain limit is reached mid-task, reply 'continue' to resume
+    where it stopped; anything else cancels the pending tool calls and
+    is sent as a new prompt.
+
     Session commands: !quit exits, !yolo toggles auto-approval,
     !model MODEL switches models, !tokens shows token usage.
     """
@@ -225,13 +229,17 @@ def code(
         on_tool=_render_tool_call,
     )
 
-    def run_turn(text):
+    state = {"hit_limit": False}
+
+    def run_turn(text=None, resume=False):
+        state["hit_limit"] = False
         try:
-            result = agent.run(text)
+            result = agent.resume() if resume else agent.run(text)
         except KeyboardInterrupt:
             click.echo("\nInterrupted")
             return
         click.echo()
+        state["hit_limit"] = result.hit_limit
         if result.hit_limit:
             click.secho(
                 "Chain limit of {} reached - reply 'continue' to keep "
@@ -274,5 +282,8 @@ def code(
             continue
         if user_input == "!tokens":
             _show_tokens(agent.conversation)
+            continue
+        if state["hit_limit"] and user_input.lower() == "continue":
+            run_turn(resume=True)
             continue
         run_turn(user_input)

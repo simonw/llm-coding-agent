@@ -116,6 +116,54 @@ class TestCodeCommand:
         )
         assert "chain limit" in result.output.lower()
 
+    def test_continue_after_chain_limit_resumes(self, project, fake_model):
+        read = [("CodingTools_read_file", {"path": "hello.txt"})]
+        model = fake_model([read, read, read, "all done"])
+        result = invoke(
+            [
+                "code",
+                "go",
+                "-m",
+                "fake",
+                "-d",
+                str(project),
+                "--yolo",
+                "--chain-limit",
+                "2",
+            ],
+            input="continue\n",
+        )
+        assert result.exit_code == 0
+        assert "all done" in result.output
+        # 'continue' resumed the chain - the pending call executed and
+        # the word was never sent to the model as a prompt
+        assert all(
+            (prompt.prompt or "") != "continue" for prompt in model.prompts
+        )
+
+    def test_new_prompt_after_chain_limit_redirects(self, project, fake_model):
+        read = [("CodingTools_read_file", {"path": "hello.txt"})]
+        model = fake_model([read, read, "redirected"])
+        result = invoke(
+            [
+                "code",
+                "go",
+                "-m",
+                "fake",
+                "-d",
+                str(project),
+                "--yolo",
+                "--chain-limit",
+                "2",
+            ],
+            input="do something else instead\n",
+        )
+        assert result.exit_code == 0
+        assert "redirected" in result.output
+        # The pending call was cancelled rather than left dangling
+        [tool_result] = model.prompts[-1].tool_results
+        assert tool_result.output.startswith("Cancelled")
+
 
 WRITE_SCRIPT = [
     [("CodingTools_write_file", {"path": "new.txt", "content": "made it\n"})],
